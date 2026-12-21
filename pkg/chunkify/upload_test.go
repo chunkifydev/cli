@@ -36,23 +36,23 @@ func TestCreateSourceFromFileCompletesUpload(t *testing.T) {
 		wantError        string
 		wantRequests     []string
 	}{
-		{name: "success", putStatus: 200, completionStatus: 204, wantRequests: []string{"lookup", "create", "put", "complete", "upload", "source"}},
-		{name: "storage returns 201", putStatus: 201, completionStatus: 204, wantRequests: []string{"lookup", "create", "put", "complete", "upload", "source"}},
-		{name: "storage returns 204", putStatus: 204, completionStatus: 204, wantRequests: []string{"lookup", "create", "put", "complete", "upload", "source"}},
+		{name: "success", putStatus: 200, completionStatus: 200, wantRequests: []string{"lookup", "create", "put", "complete", "source"}},
+		{name: "storage returns 201", putStatus: 201, completionStatus: 200, wantRequests: []string{"lookup", "create", "put", "complete", "source"}},
+		{name: "storage returns 204", putStatus: 204, completionStatus: 200, wantRequests: []string{"lookup", "create", "put", "complete", "source"}},
 		{name: "failed transfer", putStatus: 403, wantError: "error uploading blob", wantRequests: []string{"lookup", "create", "put"}},
 		{name: "invalid token", putStatus: 200, completionStatus: 401, wantError: "error completing upload", wantRequests: []string{"lookup", "create", "put", "complete"}},
 		{name: "rejected file", putStatus: 200, completionStatus: 400, wantError: "error completing upload", wantRequests: []string{"lookup", "create", "put", "complete"}},
 		{name: "forbidden storage", putStatus: 200, completionStatus: 403, wantError: "error completing upload", wantRequests: []string{"lookup", "create", "put", "complete"}},
 		{name: "expired completion", putStatus: 200, completionStatus: 410, wantError: "error completing upload", wantRequests: []string{"lookup", "create", "put", "complete"}},
-		{name: "retry server error", putStatus: 200, completionStatus: 503, wantRequests: []string{"lookup", "create", "put", "complete", "complete", "upload", "source"}},
-		{name: "retry rate limit", putStatus: 200, completionStatus: 429, wantRequests: []string{"lookup", "create", "put", "complete", "complete", "upload", "source"}},
+		{name: "retry server error", putStatus: 200, completionStatus: 503, wantRequests: []string{"lookup", "create", "put", "complete", "complete", "source"}},
+		{name: "retry rate limit", putStatus: 200, completionStatus: 429, wantRequests: []string{"lookup", "create", "put", "complete", "complete", "source"}},
 		{name: "missing URL", completionURL: "missing", wantError: "missing upload session URLs", wantRequests: []string{"lookup", "create"}},
 		{name: "invalid URL", completionURL: "://invalid", wantError: "invalid upload completion URL", wantRequests: []string{"lookup", "create"}},
 		{name: "expired session", expired: true, wantError: "context deadline exceeded", wantRequests: []string{"lookup", "create"}},
-		{name: "managed storage override", storageID: "stor_chunkify", putStatus: 200, completionStatus: 204, wantRequests: []string{"create", "put", "complete", "upload", "source"}},
-		{name: "external default", storagePath: "incoming/video.mp4", putStatus: 200, completionStatus: 204, wantRequests: []string{"create", "put", "complete", "upload", "source"}},
-		{name: "external override", storageID: "stor_external", storagePath: "incoming/video.mp4", putStatus: 200, completionStatus: 204, wantRequests: []string{"create", "put", "complete", "upload", "source"}},
-		{name: "missing source relationship", putStatus: 200, completionStatus: 204, missingSource: true, wantError: "completed upload has no source", wantRequests: []string{"lookup", "create", "put", "complete", "upload"}},
+		{name: "managed storage override", storageID: "stor_chunkify", putStatus: 200, completionStatus: 200, wantRequests: []string{"create", "put", "complete", "source"}},
+		{name: "external default", storagePath: "incoming/video.mp4", putStatus: 200, completionStatus: 200, wantRequests: []string{"create", "put", "complete", "source"}},
+		{name: "external override", storageID: "stor_external", storagePath: "incoming/video.mp4", putStatus: 200, completionStatus: 200, wantRequests: []string{"create", "put", "complete", "source"}},
+		{name: "missing source relationship", putStatus: 200, completionStatus: 200, missingSource: true, wantError: "completed upload has no source", wantRequests: []string{"lookup", "create", "put", "complete"}},
 		{name: "exhausted retries", putStatus: 200, completionStatus: 503, alwaysFail: true, wantError: "error completing upload", wantRequests: []string{"lookup", "create", "put", "complete", "complete", "complete"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,13 +74,6 @@ func TestCreateSourceFromFileCompletesUpload(t *testing.T) {
 						t.Errorf("lookup metadata filter = %q, want %q", got, want)
 					}
 					fmt.Fprint(w, `{"data":[]}`)
-				case "GET /uploads/upl_test":
-					requests = append(requests, "upload")
-					sourceID := "src_test"
-					if tt.missingSource {
-						sourceID = ""
-					}
-					json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "upl_test", "source_id": sourceID}})
 				case "GET /sources/src_test":
 					requests = append(requests, "source")
 					json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "src_test", "metadata": metadata}})
@@ -145,12 +138,20 @@ func TestCreateSourceFromFileCompletesUpload(t *testing.T) {
 					if (len(body) != 0 && string(body) != "{}") || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 						t.Errorf("single-PUT completion must send no parts, project token, or cookies: %s", body)
 					}
+					status := tt.completionStatus
 					if completionCalls > 1 && !tt.alwaysFail {
-						w.WriteHeader(204)
+						status = http.StatusOK
+					}
+					if status != http.StatusOK {
+						w.Header().Set("Retry-After-Ms", "1")
+						w.WriteHeader(status)
 						return
 					}
-					w.Header().Set("Retry-After-Ms", "1")
-					w.WriteHeader(tt.completionStatus)
+					sourceID := "src_test"
+					if tt.missingSource {
+						sourceID = ""
+					}
+					json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "upl_test", "source_id": sourceID, "status": "completed"}})
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(404)
@@ -317,9 +318,7 @@ func TestCreateSourceFromFileMultipart(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&completion); err != nil {
 				t.Error(err)
 			}
-			w.WriteHeader(204)
-		case r.Method == "GET" && r.URL.Path == "/uploads/upl_test":
-			fmt.Fprint(w, `{"data":{"id":"upl_test","source_id":"src_test"}}`)
+			fmt.Fprint(w, `{"data":{"id":"upl_test","source_id":"src_test","status":"completed"}}`)
 		case r.Method == "GET" && r.URL.Path == "/sources/src_test":
 			fmt.Fprint(w, `{"data":{"id":"src_test"}}`)
 		default:

@@ -412,21 +412,16 @@ func (a *App) CreateSourceFromFile(ctx context.Context) (*chunkify.Source, error
 
 	// The SDK omits project authentication and retries transient completion errors
 	// without repeating the file transfer.
-	if err := a.Client.Uploads.Complete(uploadCtx, token, completion); err != nil {
+	completed, err := a.Client.Uploads.Complete(uploadCtx, token, completion)
+	if err != nil {
 		// SDK errors include the request URL, whose token must stay private.
 		return nil, fmt.Errorf("error completing upload: %s", strings.ReplaceAll(err.Error(), token, "[redacted]"))
 	}
-
-	// Completion creates the source relationship before returning 204.
-	upload, err = a.Client.Uploads.Get(ctx, upload.ID)
-	if err != nil {
-		return nil, fmt.Errorf("error retrieving completed upload: %w", err)
-	}
-	if upload.SourceID == "" {
+	if completed.Data.SourceID == "" {
 		return nil, fmt.Errorf("completed upload has no source")
 	}
 
-	source, err := a.Client.Sources.Get(ctx, upload.SourceID)
+	source, err := a.Client.Sources.Get(ctx, completed.Data.SourceID)
 	if err != nil {
 		return nil, fmt.Errorf("error retrieving uploaded source: %w", err)
 	}
