@@ -23,7 +23,7 @@ type operation struct {
 	Action       string
 	Method       string
 	Path         string
-	Auth         string
+	Auth         []string // accepted token types in definition order; empty means none
 	PathParams   []string
 	QueryParams  []string
 	Body         bool
@@ -152,31 +152,9 @@ func execute(cmd *cobra.Command, cfg *config.Config, op operation, args []string
 	} else if op.BodyRequired {
 		return fmt.Errorf("%s %s requires --data with a JSON body", op.Resource, op.Action)
 	}
-	var token string
-	switch op.Auth {
-	case "project":
-		if cfg.Token == "" {
-			if err := cfg.SetToken(); err != nil {
-				if errors.Is(err, keyring.ErrNotFound) {
-					return errors.New("project token missing: run `chunkify config token <sk_project_token>` or set CHUNKIFY_TOKEN")
-				}
-				return fmt.Errorf("cannot load project token: %w", err)
-			}
-		}
-		token = cfg.Token
-	case "team":
-		if cfg.TeamToken == "" {
-			if err := cfg.SetTeamToken(); err != nil {
-				if errors.Is(err, keyring.ErrNotFound) {
-					return errors.New("team token missing: run `chunkify config team-token <sk_team_token>` or set CHUNKIFY_TEAM_TOKEN")
-				}
-				return fmt.Errorf("cannot load team token: %w", err)
-			}
-		}
-		token = cfg.TeamToken
-	case "none":
-	default:
-		return fmt.Errorf("unsupported authentication type %q", op.Auth)
+	token, err := resolveToken(cfg, op.Auth)
+	if err != nil {
+		return err
 	}
 	requestOptions := []option.RequestOption{}
 	if token != "" {
@@ -187,6 +165,66 @@ func execute(cmd *cobra.Command, cfg *config.Config, op operation, args []string
 		return err
 	}
 	return printResponse(cmd.OutOrStdout(), response)
+}
+
+const (
+	authProject = "project"
+	authTeam    = "team"
+)
+
+// resolveToken returns the first configured token among those the operation
+// accepts, in the API definition's order.
+func resolveToken(cfg *config.Config, accepted []string) (string, error) {
+	if len(accepted) == 0 {
+		return "", nil
+	}
+	var loadErr error
+	for _, kind := range accepted {
+		token, err := loadToken(cfg, kind)
+		if err == nil && token != "" {
+			return token, nil
+		}
+		if err != nil && !errors.Is(err, keyring.ErrNotFound) && loadErr == nil {
+			loadErr = fmt.Errorf("cannot load %s token: %w", kind, err)
+		}
+	}
+	if loadErr != nil {
+		return "", loadErr
+	}
+	commands := make([]string, len(accepted))
+	variables := make([]string, len(accepted))
+	for i, kind := range accepted {
+		switch kind {
+		case authProject:
+			commands[i] = "`chunkify config token <sk_project_token>`"
+			variables[i] = "CHUNKIFY_TOKEN"
+		case authTeam:
+			commands[i] = "`chunkify config team-token <sk_team_token>`"
+			variables[i] = "CHUNKIFY_TEAM_TOKEN"
+		}
+	}
+	return "", fmt.Errorf("%s token missing: run %s or set %s",
+		strings.Join(accepted, " or "), strings.Join(commands, " or "), strings.Join(variables, " or "))
+}
+
+func loadToken(cfg *config.Config, kind string) (string, error) {
+	switch kind {
+	case authProject:
+		if cfg.Token == "" {
+			if err := cfg.SetToken(); err != nil {
+				return "", err
+			}
+		}
+		return cfg.Token, nil
+	case authTeam:
+		if cfg.TeamToken == "" {
+			if err := cfg.SetTeamToken(); err != nil {
+				return "", err
+			}
+		}
+		return cfg.TeamToken, nil
+	}
+	return "", fmt.Errorf("unsupported authentication type %q", kind)
 }
 
 func fillPath(template string, names, args []string) (string, error) {

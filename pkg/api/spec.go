@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -145,16 +146,18 @@ func parseOperations(data []byte) ([]operation, error) {
 			if err := json.Unmarshal(raw, &spec); err != nil {
 				return nil, fmt.Errorf("invalid %s %s operation: %w", method, path, err)
 			}
+			// Skip operations the CLI cannot call so one new API feature does
+			// not remove every other command.
 			auth, err := operationAuth(spec.Security)
 			if err != nil {
-				return nil, fmt.Errorf("%s %s: %w", method, path, err)
+				continue
 			}
 			if spec.RequestBody != nil && len(spec.RequestBody.Content) > 0 && spec.RequestBody.Content["application/json"] == nil {
-				return nil, fmt.Errorf("%s %s has an unsupported request body", method, path)
+				continue
 			}
 			resource, action, err := commandName(spec.OperationID, method, path)
 			if err != nil {
-				return nil, fmt.Errorf("%s %s: %w", method, path, err)
+				continue
 			}
 			key := resource + " " + action
 			if seen[key] {
@@ -186,6 +189,9 @@ func parseOperations(data []byte) ([]operation, error) {
 			operations = append(operations, op)
 		}
 	}
+	if len(operations) == 0 {
+		return nil, fmt.Errorf("OpenAPI document has no supported operations")
+	}
 	sort.Slice(operations, func(i, j int) bool {
 		if operations[i].Resource != operations[j].Resource {
 			return operations[i].Resource < operations[j].Resource
@@ -195,29 +201,45 @@ func parseOperations(data []byte) ([]operation, error) {
 	return operations, nil
 }
 
-func operationAuth(raw json.RawMessage) (string, error) {
+// operationAuth returns the token types an operation accepts, in the order
+// its security requirements list them. Requirements that combine several
+// schemes or use an unknown scheme are ignored; an operation is unsupported
+// when none remain.
+func operationAuth(raw json.RawMessage) ([]string, error) {
 	if len(raw) == 0 {
-		return "", fmt.Errorf("missing security definition")
+		return nil, fmt.Errorf("missing security definition")
 	}
 	var entries []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(entries) == 0 {
-		return "none", nil
+		return []string{}, nil
 	}
-	if len(entries) != 1 || len(entries[0]) != 1 {
-		return "", fmt.Errorf("unsupported security definition")
-	}
-	for name := range entries[0] {
-		switch name {
-		case "ProjectAccessToken":
-			return "project", nil
-		case "TeamAccessToken":
-			return "team", nil
+	var accepted []string
+	for _, entry := range entries {
+		if len(entry) != 1 {
+			continue
+		}
+		for name := range entry {
+			var kind string
+			switch name {
+			case "ProjectAccessToken":
+				kind = authProject
+			case "TeamAccessToken":
+				kind = authTeam
+			default:
+				continue
+			}
+			if !slices.Contains(accepted, kind) {
+				accepted = append(accepted, kind)
+			}
 		}
 	}
-	return "", fmt.Errorf("unsupported security definition")
+	if len(accepted) == 0 {
+		return nil, fmt.Errorf("unsupported security definition")
+	}
+	return accepted, nil
 }
 
 // OpenAPI operation IDs follow <verb><resource>, such as updateProject or
