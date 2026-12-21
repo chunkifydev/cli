@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/chunkifydev/cli/compare/v1.0.1...v1.0.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* load API commands when an operation accepts several tokens ([#15](https://github.com/chunkifydev/cli/issues/15)) ([491eeb5](https://github.com/chunkifydev/cli/commit/491eeb51141daa87039c081567ed4839ba67520c))
+
 ## [1.0.1](https://github.com/chunkifydev/cli/compare/v1.0.0...v1.0.1) (2026-12-21)
 
 
