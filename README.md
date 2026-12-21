@@ -378,7 +378,7 @@ chunkify config team-token <sk_team_token>
 chunkify api projects list
 ```
 
-Both tokens can be saved under the same `--profile`. Team commands require only a team token; project commands require only a project token. The CLI stores configured tokens in the system keyring and masks them when showing config values.
+Both tokens can be saved under the same `--profile`. Team commands require only a team token; project commands require only a project token. Reading Projects accepts either token: the CLI uses the team token when one is configured, and otherwise the project token, which can read only its own Project. The CLI stores configured tokens in the system keyring and masks them when showing config values.
 
 The request URL comes from `chunkify config endpoint` for the selected profile, or `CHUNKIFY_ENDPOINT` when set. The default is `https://api.chunkify.dev/v1`. The URL inside the OpenAPI document does not change where requests go.
 

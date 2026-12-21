@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -28,7 +30,7 @@ func TestConfiguredOpenAPIURLIsLoaded(t *testing.T) {
 		t.Fatal(err)
 	}
 	operations, err := loadConfiguredOperations(context.Background(), cfg)
-	if err != nil || len(operations) != 5 {
+	if err != nil || len(operations) != 6 {
 		t.Fatalf("configured OpenAPI URL: %d operations, %v", len(operations), err)
 	}
 }
@@ -44,7 +46,7 @@ func TestOpenAPICacheAndStaleFallback(t *testing.T) {
 	client := &http.Client{Timeout: time.Second}
 	for i := 0; i < 2; i++ {
 		operations, err := loadOperations(context.Background(), server.URL, cacheDir, client)
-		if err != nil || len(operations) != 5 {
+		if err != nil || len(operations) != 6 {
 			t.Fatalf("load %d: %d operations, %v", i, len(operations), err)
 		}
 	}
@@ -61,15 +63,48 @@ func TestOpenAPICacheAndStaleFallback(t *testing.T) {
 	}
 	server.Close()
 	operations, err := loadOperations(context.Background(), server.URL, cacheDir, client)
-	if err != nil || len(operations) != 5 {
+	if err != nil || len(operations) != 6 {
 		t.Fatalf("stale cache fallback: %d operations, %v", len(operations), err)
 	}
 }
 
-func TestOpenAPIRequiresKnownSecurity(t *testing.T) {
-	bad := `{"paths":{"/api/projects":{"get":{"operationId":"listProjects"}}}}`
-	if _, err := parseOperations([]byte(bad)); err == nil {
-		t.Fatal("accepted an operation without a security definition")
+func TestOpenAPISkipsUnsupportedOperations(t *testing.T) {
+	spec := `{"paths":{
+  "/api/jobs":{"get":{"operationId":"listJobs","security":[{"ProjectAccessToken":[]}]}},
+  "/api/projects":{"get":{"operationId":"listProjects"}},
+  "/api/sources":{"get":{"operationId":"listSources","security":[{"OAuth":[]}]}},
+  "/api/storages":{"get":{"operationId":"listStorages","security":[{"TeamAccessToken":[],"ProjectAccessToken":[]}]}},
+  "/api/files":{"post":{"operationId":"createFile","security":[{"ProjectAccessToken":[]}],"requestBody":{"content":{"multipart/form-data":{}}}}},
+  "/api/health":{"get":{"operationId":"health","security":[{"ProjectAccessToken":[]}]}}
+}}`
+	operations, err := parseOperations([]byte(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) != 1 || operations[0].Resource != "jobs" || operations[0].Action != "list" {
+		t.Fatalf("want only jobs list, got %+v", operations)
+	}
+	if _, err := parseOperations([]byte(`{"paths":{"/api/projects":{"get":{"operationId":"listProjects"}}}}`)); err == nil {
+		t.Fatal("accepted a document without supported operations")
+	}
+}
+
+func TestOperationAuthListsAcceptedTokens(t *testing.T) {
+	for _, tc := range []struct {
+		security string
+		want     []string
+	}{
+		{`[]`, []string{}},
+		{`[{"ProjectAccessToken":[]}]`, []string{"project"}},
+		{`[{"TeamAccessToken":[]},{"ProjectAccessToken":[]}]`, []string{"team", "project"}},
+		{`[{"ProjectAccessToken":[]},{"TeamAccessToken":[]}]`, []string{"project", "team"}},
+		{`[{"OAuth":[]},{"ProjectAccessToken":[]}]`, []string{"project"}},
+		{`[{"TeamAccessToken":[],"ProjectAccessToken":[]},{"TeamAccessToken":[]}]`, []string{"team"}},
+	} {
+		got, err := operationAuth(json.RawMessage(tc.security))
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, %v; want %v", tc.security, got, err, tc.want)
+		}
 	}
 }
 

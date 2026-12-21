@@ -19,7 +19,10 @@ import (
 
 const testSpec = `{"paths":{
   "/api/projects":{"get":{"operationId":"listProjects","security":[{"TeamAccessToken":[]}]}},
-  "/api/projects/{projectId}":{"patch":{"operationId":"updateProject","security":[{"TeamAccessToken":[]}],"requestBody":{"required":true,"content":{"application/json":{}}}}},
+  "/api/projects/{projectId}":{
+    "get":{"operationId":"getProject","security":[{"TeamAccessToken":[]},{"ProjectAccessToken":[]}]},
+    "patch":{"operationId":"updateProject","security":[{"TeamAccessToken":[]}],"requestBody":{"required":true,"content":{"application/json":{}}}}
+  },
   "/api/jobs":{"get":{"operationId":"listJobs","security":[{"ProjectAccessToken":[]}],"parameters":[{"in":"query","name":"limit"},{"in":"query","name":"status"}]}},
   "/api/uploads/completion/{token}":{"post":{"operationId":"completeUpload","security":[]}},
   "/api/assets/{assetId}/preview.m3u8":{"get":{"operationId":"getAssetPreview","security":[]}}
@@ -124,5 +127,49 @@ func TestAPIRequiresOnlyRelevantToken(t *testing.T) {
 	cmd.SetArgs([]string{"jobs", "list"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "project token missing") {
 		t.Fatalf("expected project token error, got %v", err)
+	}
+}
+
+func TestAPIUsesFirstConfiguredAcceptedToken(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("CHUNKIFY_TEAM_TOKEN", "")
+	t.Setenv("CHUNKIFY_TOKEN", "")
+	var auth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"success","data":{"id":"proj_123"}}`)
+	}))
+	defer server.Close()
+	client := chunkify.NewClient(option.WithBaseURL(server.URL + "/v1/"))
+	for _, tc := range []struct {
+		name, team, project, want, wantError string
+	}{
+		{name: "both tokens use the first listed", team: "sk_team_example", project: "sk_project_example", want: "Bearer sk_team_example"},
+		{name: "team token only", team: "sk_team_example", want: "Bearer sk_team_example"},
+		{name: "project token only", project: "sk_project_example", want: "Bearer sk_project_example"},
+		{name: "no token", wantError: "team or project token missing: run `chunkify config team-token <sk_team_token>` or `chunkify config token <sk_project_token>` or set CHUNKIFY_TEAM_TOKEN or CHUNKIFY_TOKEN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth = ""
+			cfg := &config.Config{Client: &client, TeamToken: tc.team, Token: tc.project}
+			cmd := testCommand(cfg)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"projects", "get", "proj_123"})
+			err := cmd.Execute()
+			if tc.wantError != "" {
+				if err == nil || err.Error() != tc.wantError {
+					t.Fatalf("want error %q, got %v", tc.wantError, err)
+				}
+				if auth != "" {
+					t.Fatalf("sent a request without a token: %q", auth)
+				}
+				return
+			}
+			if err != nil || auth != tc.want {
+				t.Fatalf("Authorization = %q, %v; want %q", auth, err, tc.want)
+			}
+		})
 	}
 }
