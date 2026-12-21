@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/chunkifydev/cli/compare/v1.0.0...v1.0.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** use chunkify-go v1.1.1 ([#13](https://github.com/chunkifydev/cli/issues/13)) ([74dcd57](https://github.com/chunkifydev/cli/commit/74dcd57d4f2ba47a11d32bddfe01c02a80d1a382))
+
 ## [1.0.0](https://github.com/chunkifydev/cli/compare/v0.9.0...v1.0.0) (2026-11-17)
 
 
